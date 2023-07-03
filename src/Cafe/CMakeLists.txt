@@ -1,4 +1,4 @@
-add_library(CemuCafe
+add_library(CemuCafe STATIC
   Account/Account.cpp
   Account/AccountError.h
   Account/Account.h
@@ -679,5 +679,6 @@ if (ENABLE_LIBUSB)
 endif()
 
 if(WIN32)
-	target_link_libraries(CemuCafe PRIVATE iphlpapi)
+  target_link_libraries(CemuCafe PUBLIC iphlpapi ws2_32 hid setupapi)
+  target_compile_definitions(CemuCafe PRIVATE UNICODE _UNICODE)
 endif()
