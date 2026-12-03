@@ -1239,6 +1239,15 @@ void LatteSHRC_UpdateActiveShaders()
 	ShaderStateInfo* shaderStateInfo = nullptr;
 
 	auto it = s_shaderStateCache.find(h);
+	// the state is looked up by program addresses: a game that frees shaders and loads others into the same memory (Unreal
+	// Engine 3 titles stream them with the levels) can have a different fetch shader at an address. Fetch shaders are small,
+	// so their code is checked: with a stale one the vertices are read with another mesh's layout
+	if (it != s_shaderStateCache.end() && it->second.fetchShader && fsProgramSize != 0 &&
+		LatteFetchShader::CalculateCacheHash(memory_getPointerFromPhysicalOffset(fsProgramAddr), fsProgramSize) != it->second.fetchShader->m_cacheHash) [[unlikely]]
+	{
+		LatteSHRC_RemoveShaderStateCacheEntryByKey(h);
+		it = s_shaderStateCache.end();
+	}
 	if (it != s_shaderStateCache.end())
 	{
 		// if fetch shader was used within last 3 frames then don't re-hash
