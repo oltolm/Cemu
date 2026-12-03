@@ -36,6 +36,85 @@ void LatteSurfaceCopy_CopyInRAM(const LatteSurfaceCopyParam& src, const LatteSur
 		copyWidth, copyHeight, dstBpp);
 }
 
+// whether a texture holds GPU-written data that RAM doesn't have and that is still in use. A render target that was
+// abandoned keeps its data, but its memory is free for the CPU to reuse (as staging memory, for instance) and RAM is what
+// counts there
+static bool LatteSurfaceCopy_HasLiveGPUData(LatteTexture* texture)
+{
+	constexpr uint32 maxAge = 2; // frames
+	const uint32 frame = LatteGPUState.frameCounter;
+	return texture->gpuDataNotInRAM &&
+		((frame - texture->lastAccessFrameCount) <= maxAge || (texture->lastGPUWriteFrame && (frame + 1 - texture->lastGPUWriteFrame) <= maxAge));
+}
+
+// whether a texture's data in RAM is current: neither the texture nor any texture in use that shares its memory holds GPU
+// data that RAM doesn't have (a texture created for a new view of rendered memory gets its data from the other one), or
+// the CPU has rewritten the texture since. *reload is set when the texture must be reloaded from RAM first
+static bool LatteSurfaceCopy_IsDataInRAMCurrent(LatteTexture* texture, bool* reload)
+{
+	// staging memory is often refilled several times per frame, but changes are only detected once per frame
+	// force a check so the copy doesn't use the previous contents
+	*reload = LatteTC_HasTextureChanged(texture, true);
+	if (texture->gpuDataNotInRAM && !*reload)
+		return false;
+	for (auto& relation : texture->list_compatibleRelations)
+	{
+		LatteTexture* other = relation->baseTexture == texture ? relation->subTexture : relation->baseTexture;
+		if (LatteSurfaceCopy_HasLiveGPUData(other))
+			return false;
+	}
+	for (sint32 mipIndex = 0; mipIndex < texture->mipLevels; mipIndex++)
+	{
+		sint32 sliceCount = texture->Is3DTexture() ? std::max(1, texture->depth >> mipIndex) : texture->depth;
+		for (sint32 sliceIndex = 0; sliceIndex < sliceCount; sliceIndex++)
+		{
+			LatteTextureSliceMipInfo* sliceMipInfo = texture->sliceMipInfo + texture->GetSliceMipArrayIndex(sliceIndex, mipIndex);
+			for (auto& overlap : sliceMipInfo->list_dataOverlap)
+			{
+				if (LatteSurfaceCopy_HasLiveGPUData(overlap.destTexture))
+					return false;
+			}
+		}
+	}
+	return true;
+}
+
+// after a copy was also done in RAM: textures that share the destination's memory and hold GPU-written data must not take
+// that RAM write for a CPU update and reload from RAM (losing what was rendered into them). They get the copied data from
+// the destination texture like for any GPU copy. Textures that only mirror RAM do reload, and get the new data
+static void LatteSurfaceCopy_IgnoreRAMWriteForGPUTextures(LatteTexture* destination, sint32 sliceIndex, sint32 mipIndex)
+{
+	auto ignore = [&](LatteTexture* other) {
+		if (other != destination && LatteSurfaceCopy_HasLiveGPUData(other))
+			LatteTC_ResetTextureChangeTracker(other, true);
+	};
+	for (auto& relation : destination->list_compatibleRelations)
+		ignore(relation->baseTexture == destination ? relation->subTexture : relation->baseTexture);
+	LatteTextureSliceMipInfo* sliceMipInfo = destination->sliceMipInfo + destination->GetSliceMipArrayIndex(sliceIndex, mipIndex);
+	for (auto& overlap : sliceMipInfo->list_dataOverlap)
+		ignore(overlap.destTexture);
+}
+
+void LatteTextureLoader_UpdateTextureSliceData(LatteTexture* tex, uint32 sliceIndex, uint32 mipIndex, MPTR physImagePtr, MPTR physMipPtr, Latte::E_DIM dim, uint32 width, uint32 height, uint32 depth, uint32 mipLevels, uint32 pitch, Latte::E_HWTILEMODE tileMode, uint32 swizzle, bool dumpTex);
+
+// after a copy done in RAM only: a cached texture at the destination that took data from the GPU (an earlier copy done on
+// the GPU, say) gets the new data from RAM. Otherwise it keeps the old data and, being the latest GPU update of that memory,
+// passes it on to any texture created there later (one with more mips, for instance), over the right data it loaded from
+// RAM. Unreal Engine 3 titles (Devil's Third) stream a texture's mips into memory that held another texture this way
+static void LatteSurfaceCopy_UpdateDestinationFromRAM(const LatteSurfaceCopyParam& dst, const LatteSurfaceCopyRect& rect)
+{
+	LatteTextureView* view = LatteTextureViewLookupCache::lookupSliceMinSize(dst.physDataAddr, rect.x + rect.width, rect.y + rect.height, dst.pitch, 0, dst.sliceIndex, dst.surfaceFormat);
+	if (!view || !view->baseTexture->isUpdatedOnGPU)
+		return; // a texture that only mirrors RAM notices the change by itself
+	LatteTexture* texture = view->baseTexture;
+	LatteTextureLoader_UpdateTextureSliceData(texture, view->firstSlice, view->firstMip, texture->physAddress, texture->physMipAddress, texture->dim,
+		texture->width, texture->height, texture->depth, texture->mipLevels, texture->pitch, texture->tileMode, texture->swizzle, false);
+	const bool gpuDataNotInRAM = texture->gpuDataNotInRAM;
+	LatteTexture_MarkDynamicTextureAsChanged(texture->baseView, view->firstSlice, view->firstMip, LatteTexture_getNextUpdateEventCounter());
+	texture->gpuDataNotInRAM = gpuDataNotInRAM && !(texture->mipLevels == 1 && texture->depth == 1 && rect.width >= texture->width && rect.height >= texture->height);
+	texture->lastUpdateEventCounter = LatteTexture_getNextUpdateEventCounter();
+}
+
 void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const LatteSurfaceCopyParam& dst, const LatteSurfaceCopyRect& rect)
 {
 	cemu_assert_debug(rect.x == 0 && rect.y == 0); // origin offset not yet supported
@@ -66,6 +145,7 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
 	{
 		// todo - it's technically possible for a matching linear texture to be in the texture cache already
 		LatteSurfaceCopy_CopyInRAM(src, dst, rect);
+		LatteSurfaceCopy_UpdateDestinationFromRAM(dst, rect);
 		return;
 	}
 
@@ -78,6 +158,7 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
 		// source texture doesn't exist (yet) in texture cache
 		// operate on RAM instead
 		LatteSurfaceCopy_CopyInRAM(src, dst, rect);
+		LatteSurfaceCopy_UpdateDestinationFromRAM(dst, rect);
 		return;
 	}
 	LatteTexture_UpdateDataToLatest(sourceView->baseTexture);
@@ -94,6 +175,17 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
 		LatteTextureReadback_ReadbackToLinearBlocking(sourceView, MEMPTR<uint8>(dst.physDataAddr).GetPtr(), rect.width, rect.height, dst.pitch);
 		return;
 	}
+	// If the source's data in RAM is current (it holds no GPU data that RAM doesn't have), the copy is also done in RAM, as
+	// on the hardware. Otherwise the destination's RAM keeps its previous contents and any later reload of the destination from
+	// RAM (a texture that covers it with more mips or a different view, or one recreated after cache eviction) shows that
+	// old data, often a texture that used the memory before. Games that load textures via staging surfaces and
+	// GX2CopySurface (Unreal Engine 3 titles, e.g. Devil's Third) run into this
+	bool reloadSource = false;
+	const bool sourceDataInRAM = !src.aa && !dst.aa && !sourceTexture->isDepth && LatteSurfaceCopy_IsDataInRAMCurrent(sourceTexture, &reloadSource);
+	if (reloadSource) // the check above took the change, so reload whichever way the copy goes
+		LatteTexture_ReloadData(sourceTexture);
+	if (sourceDataInRAM)
+		LatteSurfaceCopy_CopyInRAM(src, dst, rect);
 	// look up destination texture
 	LatteTexture* destinationTexture = nullptr;
 	LatteTextureView* destinationView = LatteTextureViewLookupCache::lookupSliceMinSize(dst.physDataAddr, rect.x + rect.width, rect.y + rect.height, dst.pitch, 0, dst.sliceIndex, dst.surfaceFormat);
@@ -101,6 +193,7 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
 	if (destinationView)
 		destinationTexture = destinationView->baseTexture;
 	// create destination texture if it doesnt exist
+	const bool destinationCreated = destinationTexture == nullptr;
 	if (!destinationTexture)
 	{
 		uint32 dstSurfaceWidth = dst.pitch;
@@ -138,12 +231,21 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
 				g_renderer->texture_copyImageSubData(sourceTexture, sourceView->firstMip, 0, 0, realSrcSlice, destinationTexture, destinationView->firstMip, 0, 0, destinationView->firstSlice, effectiveCopyWidth, effectiveCopyHeight, 1);
 			const uint64 eventCounter = LatteTexture_getNextUpdateEventCounter();
 			LatteTexture_MarkDynamicTextureAsChanged(destinationTexture->baseView, destinationView->firstSlice, destinationView->firstMip, eventCounter);
+			// copied in RAM as well: RAM holds what the destination holds if the copy filled it, or if it was just created
+			// from RAM for the copy (so a texture filled this way can be copied on in RAM too, as games do when they move
+			// textures around in memory)
+			if (sourceDataInRAM && destinationTexture->mipLevels == 1 && destinationTexture->depth == 1 &&
+				(destinationCreated || (copyWidth >= destinationTexture->width && copyHeight >= destinationTexture->height)))
+				destinationTexture->gpuDataNotInRAM = false;
 		}
 		else
 		{
 			debug_printf("gx2CP_itHLECopySurface(): Copy texture with non-matching effective size\n");
 		}
-		LatteTC_ResetTextureChangeTracker(destinationTexture);
+		// (forced after a RAM copy: the destination's RAM now matches the texture, which must not be reloaded for it)
+		LatteTC_ResetTextureChangeTracker(destinationTexture, sourceDataInRAM);
+		if (sourceDataInRAM)
+			LatteSurfaceCopy_IgnoreRAMWriteForGPUTextures(destinationTexture, destinationView->firstSlice, destinationView->firstMip);
 		// flag texture as updated
 		destinationTexture->lastUpdateEventCounter = LatteTexture_getNextUpdateEventCounter();
 		LatteTC_FlagSliceAsGPUUpdated(destinationTexture, destinationView->firstSlice, destinationView->firstMip);

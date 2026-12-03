@@ -434,6 +434,8 @@ void LatteTexture_MarkDynamicTextureAsChanged(LatteTextureView* textureView, sin
 {
 	LatteTexture* baseTexture = textureView->baseTexture;
 	baseTexture->lastWriteEventCounter = eventCounter;
+	baseTexture->lastGPUWriteFrame = LatteGPUState.frameCounter + 1;
+	baseTexture->gpuDataNotInRAM = true;
 
 	sint32 aSliceIndex = textureView->firstSlice + sliceIndex;
 	sint32 aMipIndex = textureView->firstMip + mipIndex;
@@ -541,6 +543,8 @@ void LatteTexture_UpdateTextureFromDynamicChanges(LatteTexture* texture)
 						baseSliceMipInfo->lastDynamicUpdate = subSliceMipInfo->lastDynamicUpdate;
 						if(subTexture->isUpdatedOnGPU)
 							LatteTC_FlagSliceAsGPUUpdated(texture, baseSliceMipInfo->sliceIndex, baseSliceMipInfo->mipIndex);
+						if (subTexture->gpuDataNotInRAM)
+							texture->gpuDataNotInRAM = true;
 					}
 				}
 				else
@@ -552,6 +556,8 @@ void LatteTexture_UpdateTextureFromDynamicChanges(LatteTexture* texture)
 						subSliceMipInfo->lastDynamicUpdate = baseSliceMipInfo->lastDynamicUpdate;
 						if (baseTexture->isUpdatedOnGPU)
 							LatteTC_FlagSliceAsGPUUpdated(texture, subSliceMipInfo->sliceIndex, subSliceMipInfo->mipIndex);
+						if (baseTexture->gpuDataNotInRAM)
+							texture->gpuDataNotInRAM = true;
 					}
 				}
 			}

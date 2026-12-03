@@ -158,6 +158,11 @@ public:
 	bool reloadFromDynamicTextures{};
 	// last update (dynamic)
 	uint64 lastWriteEventCounter;
+	// the texture holds data the GPU wrote that RAM does not have (a draw, a GPU-only copy, or data synced from such a
+	// texture). Unlike isUpdatedOnGPU it is cleared when RAM is current again: the texture was reloaded from RAM, or a copy
+	// that was also done in RAM filled it
+	bool gpuDataNotInRAM{ false };
+	uint32 lastGPUWriteFrame{}; // frame counter + 1 of the last GPU write, 0 if none
 	uint64 lastUpdateEventCounter;
 	uint32 lastUpdateFrameCounter{};
 	uint32 reloadCount{};
