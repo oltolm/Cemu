@@ -272,3 +272,9 @@ if (NOT ZArchive_FOUND)
 endif()
 
 add_subdirectory(src)
+
+option(ENABLE_UNIT_TESTS "Build the unit tests (run with ctest)" OFF)
+if (ENABLE_UNIT_TESTS)
+	enable_testing()
+	add_subdirectory(tests)
+endif()

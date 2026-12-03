@@ -110,19 +110,17 @@ void LatteQueryObjectVk::handleFinishedFragments()
 
 uint32 LatteQueryObjectVk::acquireQueryIndex()
 {
-	if (m_rendererVk->m_occlusionQueries.list_availableQueryIndices.empty())
+	if (m_rendererVk->m_occlusionQueries.slots.Available() == 0)
 	{
 		cemuLog_log(LogType::Force, "Vulkan-Error: Exhausted query pool");
 		assert_dbg();
 	}
-	uint32 queryIndex = m_rendererVk->m_occlusionQueries.list_availableQueryIndices.back();
-	m_rendererVk->m_occlusionQueries.list_availableQueryIndices.pop_back();
-	return queryIndex;
+	return m_rendererVk->m_occlusionQueries.slots.Acquire();
 }
 
 void LatteQueryObjectVk::releaseQueryIndex(uint32 queryIndex)
 {
-	m_rendererVk->m_occlusionQueries.list_availableQueryIndices.emplace_back(queryIndex);
+	m_rendererVk->m_occlusionQueries.slots.Release(queryIndex);
 }
 
 void LatteQueryObjectVk::end()
@@ -156,6 +154,16 @@ LatteQueryObject* VulkanRenderer::occlusionQuery_create()
 			return nullptr;
 		}
 	}
+	// make sure the pool has slots left (no query is active here: the previous one was ended before this one is created, so
+	// the command buffer being recorded can be submitted)
+	constexpr size_t RESERVED_QUERY_SLOTS = 64; // (a query takes another slot each time a command buffer begins while it is active)
+	m_occlusionQueries.slots.EnsureAvailable(RESERVED_QUERY_SLOTS,
+		[this] {
+			ProcessFinishedCommandBuffers();
+			for (auto& query : m_occlusionQueries.list_currentlyActiveQueries)
+				query->handleFinishedFragments();
+		},
+		[this] { WaitCommandBufferFinished(GetCurrentCommandBufferId()); }); // (submits the command buffer being recorded and waits for it)
 	LatteQueryObjectVk* queryObjVk = nullptr;
 	if (m_occlusionQueries.list_cachedQueries.empty())
 	{

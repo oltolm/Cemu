@@ -1,0 +1,4 @@
+add_executable(OcclusionQuerySlotsTest OcclusionQuerySlotsTest.cpp)
+target_include_directories(OcclusionQuerySlotsTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(OcclusionQuerySlotsTest PRIVATE cxx_std_20)
+add_test(NAME OcclusionQuerySlots COMMAND OcclusionQuerySlotsTest)
