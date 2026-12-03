@@ -884,9 +884,6 @@ VulkanRenderer::VulkanRenderer() : Renderer(RendererAPI::Vulkan)
 	vkMapMemory(m_logicalDevice, m_occlusionQueries.memoryQueryResults, 0, VK_WHOLE_SIZE, 0, &bufferPtr);
 	m_occlusionQueries.ptrQueryResults = (uint64*)bufferPtr;
 
-	for (sint32 i = 0; i < OCCLUSION_QUERY_POOL_SIZE; i++)
-		m_occlusionQueries.list_availableQueryIndices.emplace_back(i);
-
 	// start compilation threads
 	RendererShaderVk::Init(); // shaders
 	PipelineCompiler::CompileThreadPool_Start(); // pipelines

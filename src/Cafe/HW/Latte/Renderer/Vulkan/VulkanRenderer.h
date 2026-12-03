@@ -8,6 +8,7 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/CachedFBOVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VKRMemoryManager.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.h"
+#include "Cafe/HW/Latte/Renderer/Vulkan/OcclusionQuerySlots.h"
 #include "util/math/vector2.h"
 #include "util/helpers/Semaphore.h"
 #include "util/containers/flat_hash_map.hpp"
@@ -720,7 +721,7 @@ private:
 		VkBuffer bufferQueryResults;
 		VkDeviceMemory memoryQueryResults;
 		uint64* ptrQueryResults;
-		std::vector<uint16> list_availableQueryIndices;
+		OcclusionQuerySlots slots{ OCCLUSION_QUERY_POOL_SIZE };
 	}m_occlusionQueries;
 
 	// barrier
