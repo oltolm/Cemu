@@ -53,6 +53,24 @@ uint32 _quickStochasticHash(void* texData, uint32 memRange, bool is16ByteFormat)
 	return (uint32)hashVal ^ (uint32)(hashVal >> 32);
 }
 
+#if defined(ARCH_X86_64)
+ATTRIBUTE_AVX2
+static uint32 LatteTexture_CalculateTextureDataHashAVX2(const void* texData, uint32 memRange)
+{
+	__m256i h256 = _mm256_setzero_si256();
+	const __m256i* readPtr = (const __m256i*)texData;
+	memRange /= 288;
+	while (memRange--)
+	{
+		h256 = _mm256_xor_si256(h256, _mm256_load_si256(readPtr));
+		readPtr += (288 / 32);
+	}
+	alignas(32) uint32 lanes[8];
+	_mm256_store_si256((__m256i*)lanes, h256);
+	return lanes[0] + lanes[1] + lanes[2] + lanes[3] + lanes[4] + lanes[5] + lanes[6] + lanes[7];
+}
+#endif
+
 uint32 LatteTexture_CalculateTextureDataHash(LatteTexture* hostTexture)
 {
 	if( hostTexture->texDataPtrHigh == hostTexture->texDataPtrLow )
