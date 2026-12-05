@@ -207,6 +207,9 @@ public:
 	size_t globalListIndex;
 };
 
+uint64 LatteTexture_HashRAMRange(uint32 addrStart, uint32 addrEnd);
+void LatteTexture_RecordCopyRAMHash(LatteTexture* texture, sint32 sliceIndex, sint32 mipIndex);
+
 struct LatteTextureDefinition // todo - actually use this in LatteTexture class
 {
 	MPTR physAddress;
@@ -266,6 +269,10 @@ struct LatteTextureSliceMipInfo
 	uint32 estDataAddrStart;
 	uint32 estDataAddrEnd;
 	std::vector<LatteTextureSliceMipDataOverlap_t> list_dataOverlap;
+	// data that came from a surface copy (or from a slice that got it that way) is only current as long as the RAM it
+	// covers isn't rewritten: hash of that RAM right after the copy
+	bool hasCopyRAMHash{};
+	uint64 copyRAMHash{};
 };
 
 struct LatteTextureRelation

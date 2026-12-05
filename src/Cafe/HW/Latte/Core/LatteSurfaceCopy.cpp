@@ -111,6 +111,7 @@ static void LatteSurfaceCopy_UpdateDestinationFromRAM(const LatteSurfaceCopyPara
 		texture->width, texture->height, texture->depth, texture->mipLevels, texture->pitch, texture->tileMode, texture->swizzle, false);
 	const bool gpuDataNotInRAM = texture->gpuDataNotInRAM;
 	LatteTexture_MarkDynamicTextureAsChanged(texture->baseView, view->firstSlice, view->firstMip, LatteTexture_getNextUpdateEventCounter());
+	LatteTexture_RecordCopyRAMHash(texture, view->firstSlice, view->firstMip);
 	texture->gpuDataNotInRAM = gpuDataNotInRAM && !(texture->mipLevels == 1 && texture->depth == 1 && rect.width >= texture->width && rect.height >= texture->height);
 	texture->lastUpdateEventCounter = LatteTexture_getNextUpdateEventCounter();
 }
@@ -231,6 +232,7 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
 				g_renderer->texture_copyImageSubData(sourceTexture, sourceView->firstMip, 0, 0, realSrcSlice, destinationTexture, destinationView->firstMip, 0, 0, destinationView->firstSlice, effectiveCopyWidth, effectiveCopyHeight, 1);
 			const uint64 eventCounter = LatteTexture_getNextUpdateEventCounter();
 			LatteTexture_MarkDynamicTextureAsChanged(destinationTexture->baseView, destinationView->firstSlice, destinationView->firstMip, eventCounter);
+			LatteTexture_RecordCopyRAMHash(destinationTexture, destinationView->firstSlice, destinationView->firstMip);
 			// copied in RAM as well: RAM holds what the destination holds if the copy filled it, or if it was just created
 			// from RAM for the copy (so a texture filled this way can be copied on in RAM too, as games do when they move
 			// textures around in memory)

@@ -429,6 +429,50 @@ bool LatteTexture_GetSubtextureSliceAndMip(LatteTexture* baseTexture, LatteTextu
 	return false;
 }
 
+uint64 LatteTexture_HashRAMRange(uint32 addrStart, uint32 addrEnd)
+{
+	if (addrEnd <= addrStart || addrStart == 0)
+		return 0;
+	const uint8* p = memory_getPointerFromPhysicalOffset(addrStart);
+	const uint32 size = addrEnd - addrStart;
+	uint64 h[4] = { 0xcbf29ce484222325ull, 0x84222325cbf29ce4ull, 0x9e3779b97f4a7c15ull, 0x7f4a7c159e3779b9ull };
+	uint32 i = 0;
+	for (; i + 32 <= size; i += 32)
+	{
+		for (int l = 0; l < 4; l++)
+		{
+			uint64 v;
+			memcpy(&v, p + i + l * 8, 8);
+			h[l] = (h[l] ^ v) * 0x100000001b3ull;
+		}
+	}
+	for (; i < size; i++)
+		h[0] = (h[0] ^ p[i]) * 0x100000001b3ull;
+	return h[0] ^ (h[1] * 3) ^ (h[2] * 5) ^ (h[3] * 7) ^ size;
+}
+
+// a slice that got its data from a surface copy: remember what its RAM held at that point
+void LatteTexture_RecordCopyRAMHash(LatteTexture* texture, sint32 sliceIndex, sint32 mipIndex)
+{
+	LatteTextureSliceMipInfo* sliceMipInfo = texture->sliceMipInfo + texture->GetSliceMipArrayIndex(sliceIndex, mipIndex);
+	sliceMipInfo->hasCopyRAMHash = true;
+	sliceMipInfo->copyRAMHash = LatteTexture_HashRAMRange(sliceMipInfo->addrStart, sliceMipInfo->addrEnd);
+}
+
+// whether a slice's copied data was replaced in RAM since (by the CPU or a copy done in RAM only). On the hardware the
+// newer RAM contents are what the memory holds, so the slice's data must not be passed on to textures sharing the memory.
+// Unreal Engine 3 titles (Devil's Third) copy small mips through 8x8 surfaces on the GPU and then load other data there
+static bool LatteTexture_IsCopiedDataOutdatedByRAM(LatteTextureSliceMipInfo* sliceMipInfo)
+{
+	if (!sliceMipInfo->hasCopyRAMHash)
+		return false;
+	if (LatteTexture_HashRAMRange(sliceMipInfo->addrStart, sliceMipInfo->addrEnd) == sliceMipInfo->copyRAMHash)
+		return false;
+	sliceMipInfo->hasCopyRAMHash = false;
+	sliceMipInfo->lastDynamicUpdate = 0; // never the latest update of this memory again
+	return true;
+}
+
 // if a texture shares memory with another texture then flag those textures as invalidated (on next use, synchronize data)
 void LatteTexture_MarkDynamicTextureAsChanged(LatteTextureView* textureView, sint32 sliceIndex, sint32 mipIndex, uint64 eventCounter)
 {
@@ -441,6 +485,7 @@ void LatteTexture_MarkDynamicTextureAsChanged(LatteTextureView* textureView, sin
 	sint32 aMipIndex = textureView->firstMip + mipIndex;
 	LatteTextureSliceMipInfo* baseSliceMipInfo = baseTexture->sliceMipInfo + baseTexture->GetSliceMipArrayIndex(aSliceIndex, aMipIndex);
 	baseSliceMipInfo->lastDynamicUpdate = eventCounter;
+	baseSliceMipInfo->hasCopyRAMHash = false; // (a surface copy records it after this)
 
 	LatteTexture_MarkConnectedTexturesForReloadFromDynamicTextures(textureView->baseTexture);
 }
@@ -539,8 +584,14 @@ void LatteTexture_UpdateTextureFromDynamicChanges(LatteTexture* texture)
 					// baseTexture is target texture
 					if (baseSliceMipInfo->lastDynamicUpdate < subSliceMipInfo->lastDynamicUpdate)
 					{
+						if (LatteTexture_IsCopiedDataOutdatedByRAM(subSliceMipInfo))
+							continue;
 						LatteTexture_SyncSlice(subTexture, cSliceIndex, cMipIndex, baseTexture, texRel->baseSliceIndex + cSliceIndex, texRel->baseMipIndex + cMipIndex);
 						baseSliceMipInfo->lastDynamicUpdate = subSliceMipInfo->lastDynamicUpdate;
+						if (subSliceMipInfo->hasCopyRAMHash)
+							LatteTexture_RecordCopyRAMHash(baseTexture, texRel->baseSliceIndex + cSliceIndex, texRel->baseMipIndex + cMipIndex);
+						else
+							baseSliceMipInfo->hasCopyRAMHash = false;
 						if(subTexture->isUpdatedOnGPU)
 							LatteTC_FlagSliceAsGPUUpdated(texture, baseSliceMipInfo->sliceIndex, baseSliceMipInfo->mipIndex);
 						if (subTexture->gpuDataNotInRAM)
@@ -552,8 +603,14 @@ void LatteTexture_UpdateTextureFromDynamicChanges(LatteTexture* texture)
 					// subTexture is target texture
 					if (subSliceMipInfo->lastDynamicUpdate < baseSliceMipInfo->lastDynamicUpdate)
 					{
+						if (LatteTexture_IsCopiedDataOutdatedByRAM(baseSliceMipInfo))
+							continue;
 						LatteTexture_SyncSlice(baseTexture, texRel->baseSliceIndex + cSliceIndex, texRel->baseMipIndex + cMipIndex, subTexture, cSliceIndex, cMipIndex);
 						subSliceMipInfo->lastDynamicUpdate = baseSliceMipInfo->lastDynamicUpdate;
+						if (baseSliceMipInfo->hasCopyRAMHash)
+							LatteTexture_RecordCopyRAMHash(subTexture, cSliceIndex, cMipIndex);
+						else
+							subSliceMipInfo->hasCopyRAMHash = false;
 						if (baseTexture->isUpdatedOnGPU)
 							LatteTC_FlagSliceAsGPUUpdated(texture, subSliceMipInfo->sliceIndex, subSliceMipInfo->mipIndex);
 						if (baseTexture->gpuDataNotInRAM)
