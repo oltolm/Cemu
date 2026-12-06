@@ -53,6 +53,41 @@ uint32 _quickStochasticHash(void* texData, uint32 memRange, bool is16ByteFormat)
 	return (uint32)hashVal ^ (uint32)(hashVal >> 32);
 }
 
+// samples each slice/mip on its own: small ones fully, larger ones with _quickStochasticHash. Samples spread over the whole
+// texture rarely land on the small mips (a few bytes of data each, padded to 512 bytes), so a game that replaces only those
+// (Unreal Engine 3 titles stream mips one by one) went unnoticed and the texture kept showing the old mips
+static uint32 _perMipStochasticHash(LatteTexture* hostTexture, bool is16ByteFormat)
+{
+	constexpr uint32 FULL_HASH_LIMIT = 4096; // bytes
+	uint64 hashVal = 0;
+	for (sint32 mipIndex = 0; mipIndex < hostTexture->mipLevels; mipIndex++)
+	{
+		sint32 sliceCount = hostTexture->Is3DTexture() ? std::max(1, hostTexture->depth >> mipIndex) : hostTexture->depth;
+		for (sint32 sliceIndex = 0; sliceIndex < sliceCount; sliceIndex++)
+		{
+			LatteTextureSliceMipInfo* sliceMipInfo = hostTexture->sliceMipInfo + hostTexture->GetSliceMipArrayIndex(sliceIndex, mipIndex);
+			if (sliceMipInfo->addrEnd <= sliceMipInfo->addrStart)
+				continue;
+			uint32 size = sliceMipInfo->addrEnd - sliceMipInfo->addrStart;
+			uint64* data = (uint64*)memory_getPointerFromPhysicalOffset(sliceMipInfo->addrStart);
+			if (size <= FULL_HASH_LIMIT)
+			{
+				for (uint32 i = 0; i < size / sizeof(uint64); i++)
+				{
+					hashVal += data[i];
+					hashVal = (hashVal << 3) | (hashVal >> 61);
+				}
+			}
+			else
+			{
+				hashVal += _quickStochasticHash(data, size, is16ByteFormat);
+				hashVal = (hashVal << 3) | (hashVal >> 61);
+			}
+		}
+	}
+	return (uint32)hashVal ^ (uint32)(hashVal >> 32);
+}
+
 #if defined(ARCH_X86_64)
 ATTRIBUTE_AVX2
 static uint32 LatteTexture_CalculateTextureDataHashAVX2(const void* texData, uint32 memRange)
@@ -121,7 +156,10 @@ uint32 LatteTexture_CalculateTextureDataHash(LatteTexture* hostTexture)
 			                       hostTexture->format == Latte::E_GX2SURFFMT::BC3_UNORM || 
 			                       hostTexture->format == Latte::E_GX2SURFFMT::BC3_SRGB);
 
-			hashVal = _quickStochasticHash(texDataU32, memRange, is16ByteFormat);
+			if (hostTexture->sliceMipInfo && (hostTexture->mipLevels > 1 || hostTexture->depth > 1))
+				hashVal = _perMipStochasticHash(hostTexture, is16ByteFormat);
+			else
+				hashVal = _quickStochasticHash(texDataU32, memRange, is16ByteFormat);
 		}
 		return hashVal;
 	}
